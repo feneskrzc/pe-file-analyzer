@@ -1,0 +1,2 @@
+# No third-party runtime dependencies are required.
+# pe-file-analyzer relies exclusively on the Python 3.11+ standard library.
