@@ -56,3 +56,7 @@ venv.bak/
 *.swo
 .DS_Store
 Thumbs.db
+
+# Local analysis reports (keep examples/synthetic_sample.bin tracked)
+reports/
+*.pe_report.json

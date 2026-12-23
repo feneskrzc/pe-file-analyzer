@@ -27,6 +27,7 @@ from .constants import (
     SUBSYSTEMS,
     decode_flags,
 )
+from .ordlookup import lookup_ordinal
 
 DOS_HEADER_SIZE = 64
 PE_SIGNATURE_SIZE = 4
@@ -146,6 +147,7 @@ class ImportedFunction:
     ordinal: int | None
     hint: int | None
     by_ordinal: bool
+    resolved_name: str | None = None
 
 
 @dataclass(slots=True)
@@ -213,7 +215,7 @@ def calculate_shannon_entropy(data: bytes) -> float:
 
 
 def compute_imphash(imports: list[ImportedDll]) -> str | None:
-    """Compute the standard imphash (MD5 of lowercase 'dll_stem.func' entries)."""
+    """Compute the standard Mandiant/pefile imphash (MD5 of 'dll_stem.func' entries)."""
     entries: list[str] = []
     for imported_dll in imports:
         dll_lower = imported_dll.dll_name.strip().lower()
@@ -228,7 +230,8 @@ def compute_imphash(imports: list[ImportedDll]) -> str | None:
 
         for func in imported_dll.functions:
             if func.by_ordinal and func.ordinal is not None:
-                func_label = f"ord{func.ordinal}"
+                resolved = lookup_ordinal(dll_lower, func.ordinal, fallback=True)
+                func_label = (resolved or f"ord{func.ordinal}").lower()
             elif func.name:
                 func_label = func.name.lower()
             else:
@@ -694,6 +697,7 @@ def _parse_imports(
                                 ordinal=ordinal,
                                 hint=None,
                                 by_ordinal=True,
+                                resolved_name=lookup_ordinal(dll_name, ordinal),
                             )
                         )
                     else:
@@ -778,8 +782,8 @@ def _parse_exports(
     capped_functions = min(num_functions, MAX_EXPORT_ENTRIES)
     capped_names = min(num_names, MAX_EXPORT_ENTRIES)
 
-    # Map function table index -> symbol name
-    index_to_name: dict[int, str] = {}
+    # Map function table index -> all exported symbol names (preserving aliases)
+    index_to_names: dict[int, list[str]] = {}
     names_offset = rva_to_file_offset(
         addr_of_names_rva, sections, len(data), optional_header.size_of_headers
     )
@@ -801,7 +805,7 @@ def _parse_exports(
             if sym_name_offset is not None:
                 sym_name = _read_cstring(data, sym_name_offset)
                 if sym_name is not None:
-                    index_to_name[func_idx] = sym_name
+                    index_to_names.setdefault(func_idx, []).append(sym_name)
 
     symbols: list[ExportedSymbol] = []
     funcs_offset = rva_to_file_offset(
@@ -820,8 +824,8 @@ def _parse_exports(
                 warnings.append("Export function address table is truncated.")
                 break
             (func_rva,) = struct.unpack_from("<I", data, f_pos)
-            sym_name = index_to_name.get(idx)
-            if func_rva == 0 and sym_name is None:
+            sym_names = index_to_names.get(idx)
+            if func_rva == 0:
                 continue
 
             forwarder: str | None = None
@@ -832,14 +836,25 @@ def _parse_exports(
                 if fwd_offset is not None:
                     forwarder = _read_cstring(data, fwd_offset)
 
-            symbols.append(
-                ExportedSymbol(
-                    name=sym_name,
-                    ordinal=ordinal_base + idx,
-                    rva=func_rva,
-                    forwarder=forwarder,
+            if sym_names:
+                for sym_name in sym_names:
+                    symbols.append(
+                        ExportedSymbol(
+                            name=sym_name,
+                            ordinal=ordinal_base + idx,
+                            rva=func_rva,
+                            forwarder=forwarder,
+                        )
+                    )
+            else:
+                symbols.append(
+                    ExportedSymbol(
+                        name=None,
+                        ordinal=ordinal_base + idx,
+                        rva=func_rva,
+                        forwarder=forwarder,
+                    )
                 )
-            )
 
     return ExportDirectoryInfo(
         dll_name=dll_name,

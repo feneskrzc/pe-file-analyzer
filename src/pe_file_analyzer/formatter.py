@@ -146,7 +146,10 @@ def format_text_report(result: PEAnalysisResult) -> str:
             lines.append(f"  {dll.dll_name} ({len(dll.functions)}):")
             for func in dll.functions:
                 if func.by_ordinal:
-                    lines.append(f"    - Ordinal #{func.ordinal}")
+                    resolved_str = (
+                        f" ({func.resolved_name})" if func.resolved_name else ""
+                    )
+                    lines.append(f"    - Ordinal #{func.ordinal}{resolved_str}")
                 else:
                     hint_str = f" (hint {func.hint})" if func.hint is not None else ""
                     lines.append(f"    - {func.name}{hint_str}")

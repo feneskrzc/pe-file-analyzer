@@ -46,12 +46,15 @@ def _pad_to(buf: bytearray, alignment: int) -> None:
         buf.extend(b"\x00" * (alignment - rem))
 
 
+ExportSpec = tuple[str, int, list[tuple[str | list[str] | tuple[str, ...] | None, int | str]]]
+
+
 def _build_rdata(
     rdata_rva: int,
     *,
     pe32_plus: bool,
     imports: list[tuple[str, list[str | int]]] | None,
-    exports: tuple[str, int, list[tuple[str | None, int]]] | None,
+    exports: ExportSpec | None,
     use_first_thunk_only: bool = False,
 ) -> tuple[bytes, tuple[int, int], tuple[int, int]]:
     """Build a synthetic .rdata section containing Export and Import tables."""
@@ -73,12 +76,25 @@ def _build_rdata(
         buf.extend(b"\x00" * 40)
 
         dll_name_rva = alloc(exp_dll_name.encode("ascii") + b"\x00")
-        func_rvas = struct.pack(f"<{len(sym_specs)}I", *(rva for _, rva in sym_specs))
-        aof_rva = alloc(func_rvas, align_to=4) if sym_specs else 0
+
+        resolved_func_rvas: list[int] = []
+        for _, target in sym_specs:
+            if isinstance(target, str):
+                # Forwarded export: RVA points to forwarder string inside export dir.
+                fwd_rva = alloc(target.encode("ascii") + b"\x00")
+                resolved_func_rvas.append(fwd_rva)
+            else:
+                resolved_func_rvas.append(target)
+
+        func_rvas = struct.pack(f"<{len(resolved_func_rvas)}I", *resolved_func_rvas)
+        aof_rva = alloc(func_rvas, align_to=4) if resolved_func_rvas else 0
 
         named_pairs: list[tuple[int, int]] = []
-        for idx, (sym_name, _) in enumerate(sym_specs):
-            if sym_name is not None:
+        for idx, (sym_names, _) in enumerate(sym_specs):
+            if sym_names is None:
+                continue
+            names_list = [sym_names] if isinstance(sym_names, str) else list(sym_names)
+            for sym_name in names_list:
                 name_rva = alloc(sym_name.encode("ascii") + b"\x00")
                 named_pairs.append((idx, name_rva))
 
@@ -177,7 +193,7 @@ def build_synthetic_pe(
     subsystem: int = 3,  # WINDOWS_CUI
     dll_characteristics: int = 0x4160,  # HIGH_ENTROPY_VA | DYNAMIC_BASE | NX_COMPAT | GUARD_CF
     imports: list[tuple[str, list[str | int]]] | None = None,
-    exports: tuple[str, int, list[tuple[str | None, int]]] | None = None,
+    exports: ExportSpec | None = None,
     use_first_thunk_only: bool = False,
     include_high_entropy_section: bool = False,
     include_rwx_section: bool = False,

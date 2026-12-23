@@ -15,7 +15,10 @@ from unittest.mock import patch
 
 from pe_file_analyzer.cli import main as cli_main
 from pe_file_analyzer.formatter import format_json_report, format_text_report
+from pe_file_analyzer.ordlookup import lookup_ordinal
 from pe_file_analyzer.parser import (
+    ImportedDll,
+    ImportedFunction,
     PEFormatError,
     analyze_pe_bytes,
     analyze_pe_file,
@@ -209,6 +212,220 @@ class TestPE32PlusAndPE32Parsing(unittest.TestCase):
         self.assertEqual(result.imports, [])
         self.assertIsNone(result.imphash)
         self.assertIsNone(result.exports)
+
+
+class TestImphashAndOrdLookup(unittest.TestCase):
+    """Regression tests for Mandiant/pefile-compatible imphash and ordlookup."""
+
+    def test_ordlookup_standard_tables(self) -> None:
+        self.assertEqual(lookup_ordinal("ws2_32.dll", 115), "WSAStartup")
+        self.assertEqual(lookup_ordinal("WS2_32.DLL", 116), "WSACleanup")
+        self.assertEqual(lookup_ordinal("ws2_32.dll", 1), "accept")
+        self.assertEqual(lookup_ordinal("ws2_32.dll", 500), "WEP")
+        self.assertEqual(lookup_ordinal("wsock32.dll", 115), "WSAStartup")
+        self.assertEqual(lookup_ordinal("WSOCK32.DLL", 1140), "TransmitFile")
+        self.assertEqual(lookup_ordinal("oleaut32.dll", 2), "SysAllocString")
+        self.assertEqual(lookup_ordinal("OLEAUT32.dll", 6), "SysFreeString")
+        self.assertEqual(lookup_ordinal("oleaut32.dll", 202), "CreateErrorInfo")
+
+        # Unknown ordinal in known DLL
+        self.assertIsNone(lookup_ordinal("ws2_32.dll", 9999))
+        self.assertEqual(
+            lookup_ordinal("ws2_32.dll", 9999, fallback=True), "ord9999"
+        )
+        # Unknown DLL
+        self.assertIsNone(lookup_ordinal("KERNEL32.dll", 42))
+        self.assertEqual(
+            lookup_ordinal("KERNEL32.dll", 42, fallback=True), "ord42"
+        )
+
+    def test_imphash_ws2_32_wsock32_oleaut32_and_unknown_ordinal(self) -> None:
+        imports: list[tuple[str, list[str | int]]] = [
+            ("WS2_32.dll", [115, 116, 9999]),
+            ("WSOCK32.DLL", [1140]),
+            ("OLEAUT32.dll", [2, 6, 202]),
+            ("KERNEL32.dll", [42]),
+        ]
+        pe_bytes = build_synthetic_pe(pe32_plus=True, imports=imports)
+        result = analyze_pe_bytes(pe_bytes, file_name="ord_test.bin")
+
+        # Verify resolved_name metadata while keeping name=None for ordinal imports
+        ws2_funcs = result.imports[0].functions
+        self.assertTrue(ws2_funcs[0].by_ordinal)
+        self.assertIsNone(ws2_funcs[0].name)
+        self.assertEqual(ws2_funcs[0].ordinal, 115)
+        self.assertEqual(ws2_funcs[0].resolved_name, "WSAStartup")
+
+        self.assertEqual(ws2_funcs[1].ordinal, 116)
+        self.assertEqual(ws2_funcs[1].resolved_name, "WSACleanup")
+
+        self.assertEqual(ws2_funcs[2].ordinal, 9999)
+        self.assertIsNone(ws2_funcs[2].resolved_name)
+
+        ole_funcs = result.imports[2].functions
+        self.assertEqual(
+            [f.resolved_name for f in ole_funcs],
+            ["SysAllocString", "SysFreeString", "CreateErrorInfo"],
+        )
+
+        # Mandiant/pefile canonical imphash vector
+        expected_imp_str = (
+            "ws2_32.wsastartup,"
+            "ws2_32.wsacleanup,"
+            "ws2_32.ord9999,"
+            "wsock32.transmitfile,"
+            "oleaut32.sysallocstring,"
+            "oleaut32.sysfreestring,"
+            "oleaut32.createerrorinfo,"
+            "kernel32.ord42"
+        )
+        expected_hash = hashlib.md5(expected_imp_str.encode("ascii")).hexdigest()
+        self.assertEqual(result.imphash, expected_hash)
+
+        # Formatter displays resolved ordinal names when available
+        text = format_text_report(result)
+        self.assertIn("Ordinal #115 (WSAStartup)", text)
+        self.assertIn("Ordinal #116 (WSACleanup)", text)
+        self.assertIn("Ordinal #9999\n", text)
+
+    def test_imphash_extension_stripping_ocx_sys_dll_and_non_stripped(self) -> None:
+        dlls = [
+            ImportedDll(
+                dll_name="Custom.Control.OCX",
+                functions=[
+                    ImportedFunction(
+                        name="DllRegisterServer", ordinal=None, hint=0, by_ordinal=False
+                    )
+                ],
+            ),
+            ImportedDll(
+                dll_name="FilterDrv.SYS",
+                functions=[
+                    ImportedFunction(
+                        name="IoCreateDevice", ordinal=None, hint=0, by_ordinal=False
+                    )
+                ],
+            ),
+            ImportedDll(
+                dll_name="USER32.DLL",
+                functions=[
+                    ImportedFunction(
+                        name="MessageBoxW", ordinal=None, hint=0, by_ordinal=False
+                    )
+                ],
+            ),
+            ImportedDll(
+                dll_name="ntoskrnl.exe",
+                functions=[
+                    ImportedFunction(
+                        name="KeBugCheckEx", ordinal=None, hint=0, by_ordinal=False
+                    )
+                ],
+            ),
+        ]
+        expected_str = (
+            "custom.control.dllregisterserver,"
+            "filterdrv.iocreatedevice,"
+            "user32.messageboxw,"
+            "ntoskrnl.exe.kebugcheckex"
+        )
+        expected_hash = hashlib.md5(expected_str.encode("ascii")).hexdigest()
+        self.assertEqual(compute_imphash(dlls), expected_hash)
+
+
+class TestExportParsingRegressions(unittest.TestCase):
+    """Regression tests for export aliases, forwarders, and zero-RVA slots."""
+
+    def test_export_aliases_are_all_preserved(self) -> None:
+        exports = (
+            "alias_demo.dll",
+            10,
+            [
+                (["PrimaryFunc", "AliasFunc", "ThirdAlias"], 0x1000),
+                ("UniqueFunc", 0x1040),
+            ],
+        )
+        pe_bytes = build_synthetic_pe(pe32_plus=True, exports=exports)
+        result = analyze_pe_bytes(pe_bytes, file_name="alias_demo.dll")
+
+        self.assertIsNotNone(result.exports)
+        assert result.exports is not None
+        self.assertEqual(result.exports.dll_name, "alias_demo.dll")
+        self.assertEqual(result.exports.ordinal_base, 10)
+        self.assertEqual(result.exports.number_of_functions, 2)
+        self.assertEqual(result.exports.number_of_names, 4)
+        self.assertEqual(len(result.exports.symbols), 4)
+
+        parsed = [(s.ordinal, s.name, s.rva, s.forwarder) for s in result.exports.symbols]
+        self.assertEqual(
+            parsed,
+            [
+                (10, "PrimaryFunc", 0x1000, None),
+                (10, "AliasFunc", 0x1000, None),
+                (10, "ThirdAlias", 0x1000, None),
+                (11, "UniqueFunc", 0x1040, None),
+            ],
+        )
+
+    def test_forwarded_exports_and_aliased_forwarders(self) -> None:
+        exports = (
+            "fwd_demo.dll",
+            1,
+            [
+                ("DirectFunc", 0x1000),
+                ("HeapAlloc", "NTDLL.RtlAllocateHeap"),
+                (["EnterCrit", "EnterCritAlias"], "NTDLL.RtlEnterCriticalSection"),
+            ],
+        )
+        pe_bytes = build_synthetic_pe(pe32_plus=True, exports=exports)
+        result = analyze_pe_bytes(pe_bytes, file_name="fwd_demo.dll")
+
+        assert result.exports is not None
+        self.assertEqual(len(result.exports.symbols), 4)
+
+        by_name = {s.name: s for s in result.exports.symbols}
+        self.assertIsNone(by_name["DirectFunc"].forwarder)
+        self.assertEqual(by_name["HeapAlloc"].forwarder, "NTDLL.RtlAllocateHeap")
+        self.assertEqual(by_name["HeapAlloc"].ordinal, 2)
+        self.assertEqual(
+            by_name["EnterCrit"].forwarder, "NTDLL.RtlEnterCriticalSection"
+        )
+        self.assertEqual(
+            by_name["EnterCritAlias"].forwarder, "NTDLL.RtlEnterCriticalSection"
+        )
+        self.assertEqual(by_name["EnterCrit"].ordinal, 3)
+        self.assertEqual(by_name["EnterCritAlias"].ordinal, 3)
+
+        text = format_text_report(result)
+        self.assertIn("HeapAlloc -> NTDLL.RtlAllocateHeap", text)
+        self.assertIn("EnterCritAlias -> NTDLL.RtlEnterCriticalSection", text)
+
+    def test_empty_zero_rva_export_slot_is_skipped(self) -> None:
+        exports = (
+            "sparse_demo.dll",
+            5,
+            [
+                ("FirstExport", 0x1000),
+                (None, 0),  # Unused/empty slot at ordinal 6
+                (None, 0x1020),  # Unnamed ordinal-only export at ordinal 7
+                ("LastExport", 0x1040),  # Named export at ordinal 8
+            ],
+        )
+        pe_bytes = build_synthetic_pe(pe32_plus=True, exports=exports)
+        result = analyze_pe_bytes(pe_bytes, file_name="sparse_demo.dll")
+
+        assert result.exports is not None
+        self.assertEqual(result.exports.number_of_functions, 4)
+        self.assertEqual(len(result.exports.symbols), 3)
+        parsed = [(s.ordinal, s.name, s.rva) for s in result.exports.symbols]
+        self.assertEqual(
+            parsed,
+            [
+                (5, "FirstExport", 0x1000),
+                (7, None, 0x1020),
+                (8, "LastExport", 0x1040),
+            ],
+        )
 
 
 class TestMalformedInputHandling(unittest.TestCase):

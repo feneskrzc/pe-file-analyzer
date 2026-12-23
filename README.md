@@ -18,8 +18,8 @@ A standalone, zero-dependency Python 3.11+ command-line tool for **strictly stat
 - **COFF File Header Inspection**: Decodes machine architecture (`AMD64`, `I386`, `ARM64`, etc.), section count, UTC ISO-8601 compile timestamp, symbol table metadata, optional header size, and characteristic flags.
 - **PE32 (`0x010B`) & PE32+ (`0x020B`) Optional Header**: Extracts entry point RVA, image base, alignments, subsystem, data directories, and security mitigation flags (`DYNAMIC_BASE`/ASLR, `HIGH_ENTROPY_VA`, `NX_COMPAT`/DEP, `GUARD_CF`/CFG, `FORCE_INTEGRITY`, `NO_SEH`).
 - **Section Table Analysis**: Displays null-cleaned section names, virtual/raw offsets and sizes, decoded permission flags, per-section Shannon entropy (`0.0` to `8.0`), high-entropy alerts (default `>= 7.0`), and **RWX** (`MEM_READ | MEM_WRITE | MEM_EXECUTE`) section warnings.
-- **Import Directory Table & Imphash**: Performs RVA-to-file-offset translation for both 32-bit and 64-bit thunk tables (`OriginalFirstThunk` with `FirstThunk` fallback), handles named and ordinal imports, and computes standard `imphash`.
-- **Export Directory Table**: Extracts exported DLL name, ordinal base, named/ordinal-only exported symbols, RVAs, and forwarded exports.
+- **Import Directory Table & Standard Imphash**: Performs RVA-to-file-offset translation for both 32-bit and 64-bit thunk tables (`OriginalFirstThunk` with `FirstThunk` fallback), resolves standard ordinal imports (`ws2_32.dll`, `wsock32.dll`, `oleaut32.dll`) offline via built-in lookup tables, strips `.dll`/`.ocx`/`.sys` extensions, and computes Mandiant/`pefile`-compatible `imphash`.
+- **Export Directory Table**: Extracts exported DLL name, ordinal base, named/ordinal-only exported symbols, RVAs, full export alias support (multiple symbol names sharing an ordinal index), and forwarded exports while skipping unused zero-RVA slots.
 - **Flexible Reporting**: Structured terminal `text` reports and machine-readable `json` output (`--format text|json`, `--output <file>`).
 
 ## Installation
@@ -145,9 +145,9 @@ PE FILE STATIC ANALYSIS REPORT
 }
 ```
 
-## Testing
+## Testing & Validation
 
-All tests run 100% locally against synthetic PE32 and PE32+ fixtures built in memory by `tests/pe_builder.py`:
+All automated unit tests run 100% locally against synthetic PE32 and PE32+ fixtures built in memory by `tests/pe_builder.py`:
 
 ```bash
 python -m unittest discover -s tests -v
@@ -158,6 +158,8 @@ If running without editable installation:
 ```bash
 PYTHONPATH=src python -m unittest discover -s tests -v
 ```
+
+In addition to the offline synthetic unit test suite, parser accuracy was cross-validated read-only against standard PE32 and PE32+ system binaries against the reference `pefile` parser, verifying exact parity across DOS/COFF/Optional headers, section tables, import tables (including ordinal-imported `ws2_32.dll` and `oleaut32.dll` symbols), export tables (including aliased and forwarded exports), and `imphash` digests.
 
 ## Project Structure
 
@@ -175,12 +177,14 @@ pe-file-analyzer/
 │       ├── cli.py                  # Command-line interface (`pe-analyzer`)
 │       ├── constants.py            # PE/COFF constants and bitmask flag decoders
 │       ├── formatter.py            # Text and JSON report renderers
+│       ├── ordlookup.py            # Offline ws2_32/wsock32/oleaut32 ordinal tables
 │       └── parser.py               # Static binary parser, entropy, and imphash
 ├── tests/
 │   ├── __init__.py
 │   ├── pe_builder.py               # Synthetic PE32/PE32+ fixture builder
 │   └── test_pe_analyzer.py         # Automated unittest suite
 ├── .gitignore
+├── CHANGELOG.md
 ├── LICENSE
 ├── pyproject.toml
 ├── README.md
