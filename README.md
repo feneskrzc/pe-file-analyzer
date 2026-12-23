@@ -1,5 +1,10 @@
 # PE File Analyzer
 
+[![CI](https://img.shields.io/github/actions/workflow/status/feneskrzc/pe-file-analyzer/ci.yml?branch=main&label=CI)](https://github.com/feneskrzc/pe-file-analyzer/actions/workflows/ci.yml)
+[![Python Version](https://img.shields.io/python/required-version-toml?tomlFilePath=https%3A%2F%2Fraw.githubusercontent.com%2Ffeneskrzc%2Fpe-file-analyzer%2Fmain%2Fpyproject.toml)](https://github.com/feneskrzc/pe-file-analyzer/blob/main/pyproject.toml)
+[![License](https://img.shields.io/github/license/feneskrzc/pe-file-analyzer)](https://github.com/feneskrzc/pe-file-analyzer/blob/main/LICENSE)
+[![Latest Release](https://img.shields.io/github/v/release/feneskrzc/pe-file-analyzer)](https://github.com/feneskrzc/pe-file-analyzer/releases/latest)
+
 A standalone, zero-dependency Python 3.11+ command-line tool for **strictly static analysis** of Windows Portable Executable (PE32 and PE32+) binaries. Designed for digital forensics, malware triage, and defensive binary inspection, `pe-analyzer` parses PE structures directly from raw bytes and **never executes** any analyzed file.
 
 > **Authorized & Ethical Use Notice**
